@@ -1,0 +1,107 @@
+import Foundation
+
+/// API Studio for iOS: API logs, crashes and errors for the API Studio portal.
+///
+/// ```swift
+/// ApiStudio.start(apiKey: "<key from the portal>")
+/// ApiStudio.setUser(UserInfo(id: "tester-7", email: "qa@example.com"))
+/// ```
+///
+/// Every method is safe to call from any thread, before or without `start`, and
+/// never throws: SDK failures are swallowed so they never affect the app.
+public enum ApiStudio {
+    public static let sdkVersion = "0.1.0"
+    public static let defaultBaseURL = "https://api-studio-backend-345113340482.asia-south1.run.app"
+
+    private static let lock = NSLock()
+    private static var _client: ApiStudioClient?
+
+    static var client: ApiStudioClient? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _client
+    }
+
+    /// Starts capturing. Call once, as early as possible (e.g. in
+    /// `application(_:didFinishLaunchingWithOptions:)` or your `App` initializer).
+    /// Crashes from the previous launch are sent now.
+    public static func start(apiKey: String, options: ApiStudioOptions = ApiStudioOptions()) {
+        guard !apiKey.isEmpty else {
+            print("[API Studio] start(apiKey:) needs the API key from the portal; the SDK stays off.")
+            return
+        }
+        let client = ApiStudioClient(apiKey: apiKey, options: options)
+        lock.lock()
+        let previous = _client
+        _client = client
+        lock.unlock()
+        previous?.stop()
+        client.start()
+    }
+
+    /// Stops capturing and saves anything still queued for the next launch.
+    public static func stop() {
+        lock.lock()
+        let previous = _client
+        _client = nil
+        lock.unlock()
+        previous?.stop()
+    }
+
+    /// Adds API Studio's capture to a custom session configuration and returns it.
+    /// `URLSession.shared` is covered automatically; other sessions need this.
+    ///
+    /// ```swift
+    /// let session = URLSession(configuration: ApiStudio.configure(.default))
+    /// let afSession = Alamofire.Session(configuration: ApiStudio.configure(URLSessionConfiguration.af.default))
+    /// ```
+    ///
+    /// Background sessions do not support custom protocols, so they are not captured.
+    @discardableResult
+    public static func configure(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
+        var classes = configuration.protocolClasses ?? []
+        if !classes.contains(where: { $0 == ApiStudioURLProtocol.self }) {
+            classes.insert(ApiStudioURLProtocol.self, at: 0)
+        }
+        configuration.protocolClasses = classes
+        return configuration
+    }
+
+    /// The signed-in user or tester; `nil` on sign-out.
+    public static func setUser(_ user: UserInfo?) {
+        client?.setUser(user)
+    }
+
+    /// Overrides the app name, version or build read from Info.plist.
+    public static func setApp(_ app: AppInfo) {
+        client?.setApp(app)
+    }
+
+    /// Records something that happened, shown with the next error. The last 100 are kept.
+    public static func addBreadcrumb(category: String, message: String? = nil, level: String = "info",
+                                     data: [String: JSONValue]? = nil) {
+        client?.addBreadcrumb(Breadcrumb(category: category, message: message, level: level, data: data))
+    }
+
+    /// Reports an error the app handled, with the current call stack.
+    public static func captureError(_ error: Error, context: CaptureContext = CaptureContext()) {
+        guard let client = client else { return }
+        client.captureError(error, context: context, callStack: Thread.callStackSymbols)
+    }
+
+    /// Reports a message as an error event (type `Message`).
+    public static func captureMessage(_ message: String, context: CaptureContext = CaptureContext()) {
+        guard let client = client else { return }
+        client.capture(type: "Message", message: message, stack: Thread.callStackSymbols, context: context)
+    }
+
+    /// Sends everything queued now. `completion` runs on a background queue when done
+    /// (or when the server is unreachable and a retry is scheduled).
+    public static func flush(completion: (() -> Void)? = nil) {
+        guard let client = client else {
+            completion?()
+            return
+        }
+        client.flush(completion: completion)
+    }
+}
