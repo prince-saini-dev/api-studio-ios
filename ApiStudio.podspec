@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
   s.license          = { :type => 'MIT', :file => 'LICENSE' }
   s.author           = 'API Studio'
   # Placeholder until the repository exists; nothing is published yet.
-  s.source           = { :git => 'https://github.com/OWNER/api-studio-ios.git', :tag => s.version.to_s }
+  s.source           = { :git => 'https://github.com/prince-saini-dev/api-studio-ios.git', :tag => s.version.to_s }
   s.ios.deployment_target = '13.0'
   s.swift_versions   = ['5.9']
   s.source_files     = 'Sources/ApiStudio/**/*.swift'

@@ -19,7 +19,7 @@ Requires iOS 13+ and Swift 5.9+. (Xcode 27 itself can only build for iOS 15 and 
 In Xcode, choose **File → Add Package Dependencies…**, enter the repository URL, and add the `ApiStudio` library to your app target. In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/OWNER/api-studio-ios.git", from: "0.1.0"),
+.package(url: "https://github.com/prince-saini-dev/api-studio-ios.git", from: "0.1.0"),
 // …
 .target(name: "Shop", dependencies: [.product(name: "ApiStudio", package: "api-studio-ios")]),
 ```
