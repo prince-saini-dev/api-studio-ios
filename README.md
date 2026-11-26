@@ -86,7 +86,7 @@ do {
 
 ApiStudio.captureMessage("Payment sheet dismissed without paying")
 
-// Send everything queued now (it is sent every 5 s, and when the app goes to the background).
+// Send everything queued now (otherwise logs go every 10 s, at once on errors, and when the app goes to the background).
 ApiStudio.flush()
 ```
 
@@ -113,7 +113,7 @@ ApiStudio.start(apiKey: "<your API key>", options: options)
 | `captureCrashes` | `true` | NSException and signal handlers |
 | `includeDefaultRedaction` | `true` | `false` redacts only your own lists |
 | `maxBodyBytes` | 65,536 | Longer bodies are cut and the log is marked truncated |
-| `flushInterval` | 5 s | |
+| `flushInterval` | 10 s | How long logs wait to go together. 50 logs go at once; a failed call shortens it to 2 s. |
 | `maxQueueSize` | 500 per queue | The oldest items are dropped while offline |
 | `storageDirectory` | Application Support/ApiStudio | For example, an app group container |
 | `baseURL` | hosted API Studio | |

@@ -50,6 +50,7 @@ final class ApiStudioClient {
     let logUploader: Uploader<ApiLog>
     let errorUploader: Uploader<ErrorEvent>
     private var timer: DispatchSourceTimer?
+    private var failureFlushScheduled = false
     private var contextWriteScheduled = false
     private var observers: [NSObjectProtocol] = []
     private(set) var crashReporter: CrashReporter?
@@ -251,7 +252,32 @@ final class ApiStudioClient {
             guard let changed = beforeSend(log) else { return }
             log = changed
         }
-        workQueue.async { self.logQueue.push(log) }
+        workQueue.async {
+            self.logQueue.push(log)
+            self.onLogQueued(failed: failed)
+        }
+    }
+
+    /// Shorter wait once a failed call is queued: what tends to come right before a crash.
+    static let failureFlushDelay: TimeInterval = 2
+
+    /// Logs normally wait for the next timer tick and go together. A full batch goes at once,
+    /// and a failed call pulls the next send in to `failureFlushDelay`. Work queue only.
+    private func onLogQueued(failed: Bool) {
+        guard timer != nil else { return } // not started (or stopped): nothing sends
+        if logQueue.count >= ApiStudioClient.logBatch {
+            logUploader.flush()
+            return
+        }
+        guard failed, !failureFlushScheduled else { return }
+        failureFlushScheduled = true
+        let delay = min(ApiStudioClient.failureFlushDelay, max(1, options.flushInterval))
+        workQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self else { return }
+            self.failureFlushScheduled = false
+            guard self.timer != nil else { return }
+            self.flushOnQueue(force: false, completion: nil)
+        }
     }
 
     private func addHttpBreadcrumb(_ log: ApiLog) {
@@ -319,6 +345,10 @@ final class ApiStudioClient {
             event = changed
         }
         errorQueue.push(event)
+        // Send it now with the API calls that led to it. If the app dies first, both queues are
+        // on disk and go on the next launch. (Crashes from the last launch are queued before the
+        // timer starts, and go with the start-up flush.)
+        if timer != nil { flushOnQueue(force: false, completion: nil) }
     }
 
     /// `DecodingError`, `Shop.CheckoutError`, or the NSError domain.

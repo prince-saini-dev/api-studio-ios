@@ -25,8 +25,10 @@ public struct ApiStudioOptions {
     public var shouldCaptureRequest: ((URLRequest) -> Bool)?
     /// Body bytes kept per request/response; longer bodies are cut and marked truncated.
     public var maxBodyBytes = 64 * 1024
-    /// How often queued items are sent.
-    public var flushInterval: TimeInterval = 5
+    /// How long logs wait to be sent together. Default 10 s. A full batch (50 logs) goes at
+    /// once, a failed call shortens the wait to 2 s, and errors are sent immediately with the
+    /// logs that led to them. Everything queued is also sent when the app goes to the background.
+    public var flushInterval: TimeInterval = 10
     /// Items kept per queue while offline; the oldest are dropped.
     public var maxQueueSize = 500
     /// Where the offline queue and crash reports live. Defaults to Application Support/ApiStudio.

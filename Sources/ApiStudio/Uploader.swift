@@ -85,6 +85,8 @@ final class Uploader<T: Codable> {
     private(set) var failures = 0
     private(set) var retryAt: Date?
     private var sending = false
+    /// Items still to send in this flush: what was queued when it started.
+    private var remaining = 0
     private var waiting: [() -> Void] = []
 
     init(url: URL, apiKey: String, transport: Transport, queue: PersistentQueue<T>, wrapKey: String, batchSize: Int,
@@ -103,8 +105,9 @@ final class Uploader<T: Codable> {
         self.now = now
     }
 
-    /// Sends everything queued. Calls `completion` (on the work queue) when the queue
-    /// is empty or a retry is pending. `force` ignores the backoff.
+    /// Sends what is queued when the flush starts; items queued meanwhile wait for the next
+    /// flush, so a busy app never turns one flush into a stream of tiny requests. Calls
+    /// `completion` (on the work queue) when done or a retry is pending. `force` ignores the backoff.
     func flush(force: Bool = false, completion: (() -> Void)? = nil) {
         if !force, let retryAt = retryAt, now() < retryAt {
             completion?()
@@ -114,6 +117,7 @@ final class Uploader<T: Codable> {
         guard !sending else { return }
         sending = true
         queue.load()
+        remaining = queue.count
         sendNext()
     }
 
@@ -125,7 +129,8 @@ final class Uploader<T: Codable> {
     }
 
     private func sendNext() {
-        let batch = queue.peek(batchSize)
+        guard remaining > 0 else { return finish() }
+        let batch = queue.peek(min(batchSize, remaining))
         guard !batch.isEmpty else { return finish() }
         let body: Data
         do {
@@ -133,6 +138,7 @@ final class Uploader<T: Codable> {
         } catch {
             log("Dropped \(batch.count) item(s) that could not be encoded.")
             queue.drop(batch.count)
+            remaining -= batch.count
             return sendNext()
         }
         let headers = ["Content-Type": "application/json", "Authorization": "Bearer \(apiKey)"]
@@ -147,6 +153,7 @@ final class Uploader<T: Codable> {
         case .accepted, .dropped:
             if outcome == .dropped { log("Dropped \(batch.count) rejected item(s).") }
             queue.drop(batch.count)
+            remaining -= batch.count
             failures = 0
             retryAt = nil
             batchSize = defaultBatchSize
@@ -159,6 +166,7 @@ final class Uploader<T: Codable> {
                 log("Retrying an oversized item without bodies.")
             } else {
                 queue.drop(1)
+                remaining -= 1
             }
         case .retryLater:
             failures += 1
