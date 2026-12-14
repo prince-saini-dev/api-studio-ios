@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'ApiStudio'
-  s.version          = '0.1.0' # keep in step with ApiStudio.sdkVersion
+  s.version          = '0.2.0' # keep in step with ApiStudio.sdkVersion
   s.summary          = 'API logs, crashes and errors from your iOS app, in the API Studio portal.'
   s.description      = <<-DESC
     Captures URLSession traffic (URLSession.shared, custom sessions and Alamofire), uncaught
@@ -15,5 +15,5 @@ Pod::Spec.new do |s|
   s.ios.deployment_target = '13.0'
   s.swift_versions   = ['5.9']
   s.source_files     = 'Sources/ApiStudio/**/*.swift'
-  s.frameworks       = 'Foundation'
+  s.frameworks       = 'Foundation', 'Network', 'CoreText'
 end

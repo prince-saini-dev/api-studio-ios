@@ -59,6 +59,20 @@ public struct Redactor {
         }
     }
 
+    private static let jsonPair = try? NSRegularExpression(pattern: #""([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"?|[^,}\]\s]+)"#)
+
+    /// Scrubs `"key": value` pairs with a secret key out of free text, e.g. an error message quoting JSON.
+    public func redactText(_ text: String) -> String {
+        guard text.contains("\""), let pattern = Redactor.jsonPair else { return text }
+        let result = NSMutableString(string: text)
+        // From the end, so earlier ranges stay right.
+        for match in pattern.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
+            let key = (text as NSString).substring(with: match.range(at: 1))
+            if isSecretKey(key) { result.replaceCharacters(in: match.range, with: "\"\(key)\":\"\(Redactor.redacted)\"") }
+        }
+        return result as String
+    }
+
     public func redactQuery(_ query: [String: JSONValue]?) -> [String: JSONValue]? {
         guard let query = query else { return nil }
         var result: [String: JSONValue] = [:]

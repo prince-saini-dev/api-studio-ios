@@ -10,7 +10,7 @@ import Foundation
 /// Every method is safe to call from any thread, before or without `start`, and
 /// never throws: SDK failures are swallowed so they never affect the app.
 public enum ApiStudio {
-    public static let sdkVersion = "0.1.0"
+    public static let sdkVersion = "0.2.0"
     public static let defaultBaseURL = "https://api-studio-backend-345113340482.asia-south1.run.app"
 
     private static let lock = NSLock()
@@ -26,8 +26,8 @@ public enum ApiStudio {
     /// `application(_:didFinishLaunchingWithOptions:)` or your `App` initializer).
     /// Crashes from the previous launch are sent now.
     public static func start(apiKey: String, options: ApiStudioOptions = ApiStudioOptions()) {
-        guard !apiKey.isEmpty else {
-            print("[API Studio] start(apiKey:) needs the API key from the portal; the SDK stays off.")
+        guard !apiKey.isEmpty || options.activityTrail != nil else {
+            print("[API Studio] start needs the API key from the portal (or options.activityTrail); the SDK stays off.")
             return
         }
         let client = ApiStudioClient(apiKey: apiKey, options: options)
@@ -37,6 +37,12 @@ public enum ApiStudio {
         lock.unlock()
         previous?.stop()
         client.start()
+    }
+
+    /// Starts without an API key, for problem reports only. Needs `options.activityTrail`.
+    /// Nothing leaves the device until the user shares a report.
+    public static func start(options: ApiStudioOptions) {
+        start(apiKey: "", options: options)
     }
 
     /// Stops capturing and saves anything still queued for the next launch.
@@ -93,6 +99,34 @@ public enum ApiStudio {
     public static func captureMessage(_ message: String, context: CaptureContext = CaptureContext()) {
         guard let client = client else { return }
         client.capture(type: "Message", message: message, stack: Thread.callStackSymbols, context: context)
+    }
+
+    /// Records the screen the user is on. UIKit view controllers are recorded for you when the
+    /// activity trail is on; in SwiftUI call this from `.onAppear`.
+    public static func trackScreen(_ name: String) {
+        client?.addBreadcrumb(Breadcrumb(category: "navigation", message: name, level: "info", data: ["to": .string(name)]))
+    }
+
+    /// Records a tap, e.g. from a SwiftUI button. Taps on UIKit controls are recorded for you
+    /// when the activity trail is on.
+    public static func trackTap(_ label: String) {
+        client?.addBreadcrumb(Breadcrumb(category: "tap", message: "Tapped \(label)", level: "info"))
+    }
+
+    /// Builds the problem report for your own upload. `completion` runs on a background queue.
+    public static func buildSupportReport(_ options: ReportOptions = ReportOptions(),
+                                          completion: @escaping (Result<SupportReport, Error>) -> Void) {
+        guard let client = client, client.trail != nil else {
+            completion(.failure(SupportReportError.activityTrailIsOff))
+            return
+        }
+        client.buildSupportReport(options, completion: completion)
+    }
+
+    /// Deletes the activity trail, e.g. on sign-out.
+    public static func clearActivityTrail() {
+        guard let client = client, let trail = client.trail else { return }
+        client.workQueue.async { trail.clear() }
     }
 
     /// Sends everything queued now. `completion` runs on a background queue when done

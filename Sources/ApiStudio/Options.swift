@@ -33,6 +33,10 @@ public struct ApiStudioOptions {
     public var maxQueueSize = 500
     /// Where the offline queue and crash reports live. Defaults to Application Support/ApiStudio.
     public var storageDirectory: URL?
+    /// Set this to keep an on-device trail of screens, taps, API calls, outages and crashes for
+    /// `ApiStudio.reportProblem()`. Off (nil) by default. Works without an API key. It also stores
+    /// the last 50 API calls (redacted) on the device.
+    public var activityTrail: ActivityTrailOptions?
     /// Change or drop (return nil) a log before it is queued.
     public var beforeSendLog: ((ApiLog) -> ApiLog?)?
     /// Change or drop (return nil) an error before it is queued.

@@ -19,7 +19,7 @@ Requires iOS 13+ and Swift 5.9+. (Xcode 27 itself can only build for iOS 15 and 
 In Xcode, choose **File → Add Package Dependencies…**, enter the repository URL, and add the `ApiStudio` library to your app target. In a `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/prince-saini-dev/api-studio-ios.git", from: "0.1.0"),
+.package(url: "https://github.com/prince-saini-dev/api-studio-ios.git", from: "0.2.0"),
 // …
 .target(name: "Shop", dependencies: [.product(name: "ApiStudio", package: "api-studio-ios")]),
 ```
@@ -27,7 +27,7 @@ In Xcode, choose **File → Add Package Dependencies…**, enter the repository 
 ### CocoaPods
 
 ```ruby
-pod 'ApiStudio', '~> 0.1'
+pod 'ApiStudio', '~> 0.2'
 ```
 
 ## Set up
@@ -90,6 +90,26 @@ ApiStudio.captureMessage("Payment sheet dismissed without paying")
 ApiStudio.flush()
 ```
 
+### Problem reports from your users
+
+With the activity trail on, the SDK keeps a timeline of screens, taps, API calls, app pauses, outages and crashes on the device, across launches. A user can send it to your support team as one PDF. This works **without an API key**: use `ApiStudio.start(options:)`.
+
+```swift
+var options = ApiStudioOptions()
+var trail = ActivityTrailOptions()
+trail.reportContext = { ["last_sync": .string(store.lastSync), "pending_orders": .int(Int64(store.pendingOrders))] }
+options.activityTrail = trail
+ApiStudio.start(apiKey: "<your API key>", options: options)
+
+ApiStudio.reportProblem() // from a button: asks what went wrong, then opens the share sheet
+```
+
+UIKit view controllers and taps on UIKit controls are recorded automatically. In SwiftUI, call `ApiStudio.trackScreen("Cart")` from `.onAppear` and `ApiStudio.trackTap("Pay now")` in your button actions. Use `shareSupportReport(ReportOptions(note: …))` with your own form, `buildSupportReport { … }` for your own upload, and `clearActivityTrail()` on sign-out.
+
+Off by default. While it is on, the trail and the last 50 API calls (redacted, bodies cut at 8,000 characters) are stored on the device for up to 7 days. Nothing is sent until the user shares a report. Tell your users what a report contains. What the user types is never recorded, but the visible text of a tapped control is, unless you set `recordTapText` to `false`.
+
+When an API call gets no response, the SDK opens a connection to your API's host, `cloudflare.com` and `8.8.8.8` (no data is sent) to tell a missing internet from a server problem. Turn it off with `trackConnectivity = false`. The automatic tracking wraps `viewDidAppear` and `sendEvent`, only while `activityTrail` is set; `trackViewControllers` and `trackTaps` turn it off.
+
 ## Options
 
 ```swift
@@ -112,6 +132,7 @@ ApiStudio.start(apiKey: "<your API key>", options: options)
 | `captureNetwork` | `true` | Register for `URLSession.shared` and honour `configure(_:)` |
 | `captureCrashes` | `true` | NSException and signal handlers |
 | `includeDefaultRedaction` | `true` | `false` redacts only your own lists |
+| `activityTrail` | `nil` | On-device timeline for problem reports |
 | `maxBodyBytes` | 65,536 | Longer bodies are cut and the log is marked truncated |
 | `flushInterval` | 10 s | How long logs wait to go together. 50 logs go at once; a failed call shortens it to 2 s. |
 | `maxQueueSize` | 500 per queue | The oldest items are dropped while offline |

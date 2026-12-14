@@ -91,5 +91,13 @@ enum ISO8601 {
         return formatter.string(from: date)
     }
 
+    private static let wholeSeconds = ISO8601DateFormatter()
+
+    static func date(from string: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return formatter.date(from: string) ?? wholeSeconds.date(from: string)
+    }
+
     static func now() -> String { string(from: Date()) }
 }

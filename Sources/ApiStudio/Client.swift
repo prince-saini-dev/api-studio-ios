@@ -36,6 +36,11 @@ final class ApiStudioClient {
     let sdk = SdkInfo(name: "api_studio.ios", version: ApiStudio.sdkVersion, platform: "ios")
     let workQueue = DispatchQueue(label: "cloud.apistudio.work", qos: .utility)
     let directory: URL?
+    /// The on-device activity trail, when `options.activityTrail` is set.
+    let trail: ActivityTrail?
+    let connectivity: ConnectivityTracker?
+    /// False without an API key: nothing is queued for upload or sent.
+    private var uploads: Bool { !apiKey.isEmpty }
 
     // Context: read from any thread (including the crash handler), so behind a lock.
     private let lock = NSLock()
@@ -76,6 +81,12 @@ final class ApiStudioClient {
 
         let directory = ApiStudioClient.makeDirectory(options.storageDirectory)
         self.directory = directory
+        let (session, redactor, queue) = (sessionId, self.redactor, workQueue)
+        let trail = (options.enabled ? options.activityTrail : nil).map {
+            ActivityTrail(options: $0, sessionId: session, redactor: redactor, directory: directory, workQueue: queue)
+        }
+        self.trail = trail
+        connectivity = trail.flatMap { $0.options.trackConnectivity ? ConnectivityTracker(trail: $0, queue: queue) : nil }
         let onError: (Error) -> Void = { _ in }
         logQueue = PersistentQueue(fileURL: directory?.appendingPathComponent("logs.json"),
                                    maxSize: options.maxQueueSize, workQueue: workQueue, onError: onError)
@@ -119,7 +130,20 @@ final class ApiStudioClient {
         guard enabled else { return }
         // Read the last launch's crash before anything overwrites its context file.
         let pending = directory.map { CrashReporter.collectPending(in: $0) } ?? []
+        if let trail = trail {
+            var release: [String: JSONValue] = [:]
+            if let app = crashContext()?.app {
+                release["version"] = app.version.map(JSONValue.string)
+                release["build"] = app.build.map(JSONValue.string)
+            }
+            trail.record("app", "App started", data: release)
+            workQueue.async { trail.prune() }
+            #if canImport(UIKit) && !os(watchOS)
+            if trail.options.trackTaps || trail.options.trackViewControllers { ActivityTracking.install() }
+            #endif
+        }
         workQueue.async {
+            self.connectivity?.start()
             self.logQueue.load()
             self.errorQueue.load()
             for event in pending { self.enqueue(event) }
@@ -131,7 +155,7 @@ final class ApiStudioClient {
             crashReporter = reporter
         }
         if options.captureNetwork { ApiStudioURLProtocol.register(self) }
-        startTimer()
+        if uploads { startTimer() }
         observeLifecycle()
         flush()
     }
@@ -143,6 +167,7 @@ final class ApiStudioClient {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         workQueue.sync {
+            connectivity?.stop()
             timer?.cancel()
             timer = nil
             logQueue.persistNow()
@@ -164,7 +189,9 @@ final class ApiStudioClient {
         let center = NotificationCenter.default
         let save: (Notification) -> Void = { [weak self] _ in
             guard let self = self else { return }
+            self.trail?.setForeground(false)
             self.workQueue.async {
+                self.connectivity?.setForeground(false)
                 self.logQueue.persistNow()
                 self.errorQueue.persistNow()
                 self.writeCrashContextNow()
@@ -172,6 +199,15 @@ final class ApiStudioClient {
             }
         }
         observers.append(center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil, using: save))
+        // Started after the app became active: there is no notification for that any more.
+        DispatchQueue.main.async { [weak self] in
+            if UIApplication.shared.applicationState == .active { self?.trail?.setForeground(true) }
+        }
+        observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            guard let self = self, let trail = self.trail else { return }
+            trail.setForeground(true)
+            self.workQueue.async { self.connectivity?.setForeground(true) }
+        })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil, using: save))
         #endif
     }
@@ -252,7 +288,10 @@ final class ApiStudioClient {
             guard let changed = beforeSend(log) else { return }
             log = changed
         }
+        trail?.apiCall(log)
         workQueue.async {
+            self.connectivity?.onApiCall(url: input.url, statusCode: statusCode, cancelled: input.cancelled, startedAt: input.startedAt)
+            guard self.uploads else { return }
             self.logQueue.push(log)
             self.onLogQueued(failed: failed)
         }
@@ -308,6 +347,57 @@ final class ApiStudioClient {
         }
         lock.unlock()
         scheduleCrashContextWrite()
+        addToTrail(crumb)
+    }
+
+    /// API calls go to the trail from `record`, after `beforeSendLog`.
+    private func addToTrail(_ crumb: Breadcrumb) {
+        guard let trail = trail, crumb.category != "http" else { return }
+        if crumb.category == "navigation", let to = crumb.data?["to"]?.stringValue ?? crumb.message?.navigationTarget {
+            trail.screen(to, timestamp: crumb.timestamp)
+        } else {
+            trail.record(crumb.category, crumb.message ?? crumb.category, level: crumb.level, data: crumb.data, timestamp: crumb.timestamp)
+        }
+    }
+
+    func buildSupportReport(_ options: ReportOptions, completion: @escaping (Result<SupportReport, Error>) -> Void) {
+        guard let trail = trail else { return completion(.failure(SupportReportError.activityTrailIsOff)) }
+        let queue = DispatchQueue.global(qos: .userInitiated)
+        queue.async {
+            var custom: [String: JSONValue] = [:]
+            if let provider = trail.options.reportContext {
+                let done = DispatchSemaphore(value: 0)
+                let lock = NSLock()
+                var provided: [String: JSONValue]?
+                queue.async {
+                    let value = provider()
+                    lock.lock()
+                    provided = value
+                    lock.unlock()
+                    done.signal()
+                }
+                _ = done.wait(timeout: .now() + 3)
+                lock.lock()
+                custom = provided ?? ["report_context_error": "took longer than 3 seconds"]
+                lock.unlock()
+            }
+            custom.merge(options.extra) { _, new in new }
+            let snapshot = self.crashContext()
+            self.workQueue.sync {} // an error captured just before is still on its way to the trail
+            let (entries, calls, device) = self.workQueue.sync { () -> ([TrailEntry], [ApiLog], [String: JSONValue]) in
+                var device: [String: JSONValue] = [:]
+                if case .object(let fields)? = JSONValue.encoding(self.device) { device = fields }
+                device["connection"] = self.connectivity?.connection.map(JSONValue.string)
+                device["internet"] = self.connectivity?.online.map { $0 ? "working" : "not working" }
+                return (trail.readEntries(), trail.readCalls(), device)
+            }
+            var context: [String: JSONValue] = ["session_id": .string(self.sessionId), "device": .object(device)]
+            context["app"] = snapshot?.app.flatMap(JSONValue.encoding)
+            context["user"] = snapshot?.user.flatMap(JSONValue.encoding)
+            context["sdk"] = JSONValue.encoding(self.sdk)
+            if !custom.isEmpty { context["custom"] = self.redactor.redactBody(.object(custom)) }
+            completion(.success(ReportBuilder(trail: entries, calls: calls, context: context, options: options, now: Date()).build()))
+        }
     }
 
     func captureError(_ error: Error, context: CaptureContext, callStack: [String]) {
@@ -344,6 +434,8 @@ final class ApiStudioClient {
             guard let changed = beforeSend(event) else { return }
             event = changed
         }
+        trail?.crash(event)
+        guard uploads else { return }
         errorQueue.push(event)
         // Send it now with the API calls that led to it. If the app dies first, both queues are
         // on disk and go on the next launch. (Crashes from the last launch are queued before the
@@ -380,6 +472,10 @@ final class ApiStudioClient {
     }
 
     private func flushOnQueue(force: Bool, completion: (() -> Void)?) {
+        guard uploads else {
+            completion?()
+            return
+        }
         errorUploader.flush(force: force) {
             self.logUploader.flush(force: force) { completion?() }
         }
