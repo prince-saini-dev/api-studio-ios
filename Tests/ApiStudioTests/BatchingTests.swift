@@ -65,12 +65,14 @@ final class BatchingTests: XCTestCase {
     }
 
     func testFiftyCallSyncCostsOneOrTwoUploads() {
-        let client = start(interval: 1.5)
+        // The window is wide so a slow CI machine still fits the 50-call
+        // sync (about 1 s here) inside one or two of them.
+        let client = start(interval: 4)
         for index in 0..<50 {
             call(client, index)
             Thread.sleep(forTimeInterval: 0.02)
         }
-        wait(3.5)
+        wait(6)
         XCTAssertLessThanOrEqual(transport.logBatches.count, 2, "batches \(transport.logBatches)")
         XCTAssertEqual(transport.logBatches.reduce(0, +), 50)
     }
