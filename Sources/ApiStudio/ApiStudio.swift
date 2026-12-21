@@ -1,6 +1,6 @@
 import Foundation
 
-/// API Studio for iOS: API logs, crashes and errors for the API Studio portal.
+/// API Studio for iOS: API logs, crashes and errors, and app analytics, for the API Studio portal.
 ///
 /// ```swift
 /// ApiStudio.start(apiKey: "<key from the portal>")
@@ -101,10 +101,21 @@ public enum ApiStudio {
         client.capture(type: "Message", message: message, stack: Thread.callStackSymbols, context: context)
     }
 
-    /// Records the screen the user is on. UIKit view controllers are recorded for you when the
-    /// activity trail is on; in SwiftUI call this from `.onAppear`.
-    public static func trackScreen(_ name: String) {
-        client?.addBreadcrumb(Breadcrumb(category: "navigation", message: name, level: "info", data: ["to": .string(name)]))
+    /// Records the screen the user is on, for the portal's Analytics page and the activity trail.
+    /// UIKit view controllers are recorded for you; in SwiftUI call this from `.onAppear`. A repeat
+    /// of the screen already on top is ignored by analytics.
+    public static func trackScreen(_ name: String, parameters: [String: Any?]? = nil) {
+        guard let client = client else { return }
+        client.addBreadcrumb(Breadcrumb(category: "navigation", message: name, level: "info", data: ["to": .string(name)]))
+        client.trackScreen(name, parameters: parameters)
+    }
+
+    /// Records one of your app's own events for the portal's Analytics page, e.g.
+    /// `ApiStudio.trackEvent("purchase", parameters: ["plan": "pro"])`. Names are cut at 100
+    /// characters; `parameters` keep 25 keys, with numbers, booleans and strings (cut at 500
+    /// characters). Do not put personal data in them. Needs an API key.
+    public static func trackEvent(_ name: String, parameters: [String: Any?]? = nil) {
+        client?.trackEvent(name, parameters: parameters)
     }
 
     /// Records a tap, e.g. from a SwiftUI button. Taps on UIKit controls are recorded for you

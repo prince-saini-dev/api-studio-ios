@@ -29,6 +29,11 @@ public struct ApiStudioOptions {
     /// once, a failed call shortens the wait to 2 s, and errors are sent immediately with the
     /// logs that led to them. Everything queued is also sent when the app goes to the background.
     public var flushInterval: TimeInterval = 10
+    /// App analytics for the portal's Analytics page: sessions, screen views (UIKit view
+    /// controllers automatically, SwiftUI with `ApiStudio.trackScreen`) and your own events from
+    /// `ApiStudio.trackEvent`. On whenever an API key is set; users are counted by a random install
+    /// id kept on the device. Set false to send none.
+    public var analytics = true
     /// Items kept per queue while offline; the oldest are dropped.
     public var maxQueueSize = 500
     /// Where the offline queue and crash reports live. Defaults to Application Support/ApiStudio.

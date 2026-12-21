@@ -54,6 +54,15 @@ final class ApiStudioClient {
     let errorQueue: PersistentQueue<ErrorEvent>
     let logUploader: Uploader<ApiLog>
     let errorUploader: Uploader<ErrorEvent>
+    let analyticsQueue: PersistentQueue<AnalyticsEvent>
+    let analyticsUploader: Uploader<AnalyticsEvent>
+    let analytics: AnalyticsState
+    /// The anonymous analytics user: the install id, a random id kept on the device.
+    let installId: String?
+    private let now: () -> Date
+    private var lastAnalyticsFlush = Date.distantPast // work queue only
+    /// App analytics go only with an API key, and can be turned off with `options.analytics`.
+    var analyticsOn: Bool { uploads && enabled && options.analytics }
     private var timer: DispatchSourceTimer?
     private var failureFlushScheduled = false
     private var contextWriteScheduled = false
@@ -61,8 +70,10 @@ final class ApiStudioClient {
     private(set) var crashReporter: CrashReporter?
 
     init(apiKey: String, options: ApiStudioOptions, transport: Transport = URLSessionTransport(),
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.apiKey = apiKey
+        self.now = now
+        self.analytics = AnalyticsState(now: now)
         self.options = options
         var base = options.baseURL
         while base.hasSuffix("/") { base.removeLast() }
@@ -78,6 +89,7 @@ final class ApiStudioClient {
             defaults.set(installId, forKey: ApiStudioClient.installIdKey)
         }
         self.device = Device.current(installId: installId)
+        self.installId = installId
 
         let directory = ApiStudioClient.makeDirectory(options.storageDirectory)
         self.directory = directory
@@ -103,6 +115,12 @@ final class ApiStudioClient {
                                  transport: transport, queue: errorQueue, wrapKey: "events",
                                  batchSize: ApiStudioClient.errorBatch, shrink: ApiStudioClient.shrinkError,
                                  workQueue: workQueue, log: debugLog)
+        analyticsQueue = PersistentQueue(fileURL: directory?.appendingPathComponent("analytics.json"),
+                                         maxSize: AnalyticsLimits.maxQueue, workQueue: workQueue, onError: onError)
+        analyticsUploader = Uploader(url: URL(string: "\(base)/api/v1/analytics/events") ?? fallback, apiKey: apiKey,
+                                     transport: transport, queue: analyticsQueue, wrapKey: "events",
+                                     batchSize: AnalyticsLimits.batch, shrink: { _ in nil },
+                                     workQueue: workQueue, log: debugLog, now: now)
     }
 
     var enabled: Bool { options.enabled }
@@ -138,14 +156,18 @@ final class ApiStudioClient {
             }
             trail.record("app", "App started", data: release)
             workQueue.async { trail.prune() }
-            #if canImport(UIKit) && !os(watchOS)
-            if trail.options.trackTaps || trail.options.trackViewControllers { ActivityTracking.install() }
-            #endif
         }
+        #if canImport(UIKit) && !os(watchOS)
+        if analyticsOn || trail.map({ $0.options.trackTaps || $0.options.trackViewControllers }) == true {
+            ActivityTracking.install()
+        }
+        #endif
+        if analyticsOn { startSession() }
         workQueue.async {
             self.connectivity?.start()
             self.logQueue.load()
             self.errorQueue.load()
+            self.analyticsQueue.load()
             for event in pending { self.enqueue(event) }
             self.writeCrashContextNow()
         }
@@ -172,6 +194,7 @@ final class ApiStudioClient {
             timer = nil
             logQueue.persistNow()
             errorQueue.persistNow()
+            analyticsQueue.persistNow()
         }
     }
 
@@ -190,10 +213,12 @@ final class ApiStudioClient {
         let save: (Notification) -> Void = { [weak self] _ in
             guard let self = self else { return }
             self.trail?.setForeground(false)
+            self.analytics.onBackground()
             self.workQueue.async {
                 self.connectivity?.setForeground(false)
                 self.logQueue.persistNow()
                 self.errorQueue.persistNow()
+                self.analyticsQueue.persistNow()
                 self.writeCrashContextNow()
                 self.flushOnQueue(force: true, completion: nil)
             }
@@ -204,12 +229,70 @@ final class ApiStudioClient {
             if UIApplication.shared.applicationState == .active { self?.trail?.setForeground(true) }
         }
         observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
-            guard let self = self, let trail = self.trail else { return }
+            guard let self = self else { return }
+            self.onForeground()
+            guard let trail = self.trail else { return }
             trail.setForeground(true)
             self.workQueue.async { self.connectivity?.setForeground(true) }
         })
         observers.append(center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil, using: save))
         #endif
+    }
+
+    // MARK: - Analytics
+
+    /// Records one of the app's own events for the portal's Analytics page.
+    func trackEvent(_ name: String, parameters: [String: Any?]? = nil) {
+        guard analyticsOn, let event = analytics.event(name, anonymousId: installId, parameters: parameters) else { return }
+        queueAnalytics(event)
+    }
+
+    /// Records a `screen_view`; a repeat of the screen already on top is ignored.
+    func trackScreen(_ name: String, parameters: [String: Any?]? = nil) {
+        guard analyticsOn, analytics.enterScreen(name) != nil,
+              let event = analytics.event("screen_view", anonymousId: installId, parameters: parameters) else { return }
+        queueAnalytics(event)
+    }
+
+    /// The app went to the background (the lifecycle observer calls it; tests call it directly).
+    func onBackground() {
+        analytics.onBackground()
+    }
+
+    /// The app came back: a new session starts after 30 minutes or more in the background.
+    func onForeground() {
+        if analytics.onForeground() && analyticsOn { startSession() }
+    }
+
+    private func startSession() {
+        analytics.newSession()
+        let release = crashContext()?.app
+        var parameters: [String: Any?] = [
+            "platform": "ios", "os_version": device.osVersion, "sdk": "ios", "sdk_version": ApiStudio.sdkVersion,
+        ]
+        if let version = release?.version { parameters["app_version"] = version }
+        if let build = release?.build { parameters["app_build"] = build }
+        trackEvent("session_start", parameters: parameters)
+    }
+
+    private func queueAnalytics(_ event: AnalyticsEvent) {
+        workQueue.async {
+            self.analyticsQueue.load() // never ahead of what the last launch left
+            self.analyticsQueue.push(event)
+            if self.timer != nil, self.analyticsQueue.count >= AnalyticsLimits.batch {
+                self.flushAnalytics(force: false, completion: nil)
+            }
+        }
+    }
+
+    /// Work queue only.
+    private func flushAnalytics(force: Bool, completion: (() -> Void)?) {
+        guard analyticsOn else {
+            completion?()
+            return
+        }
+        lastAnalyticsFlush = now()
+        analyticsUploader.flush(force: force, completion: completion)
     }
 
     // MARK: - Context
@@ -476,8 +559,16 @@ final class ApiStudioClient {
             completion?()
             return
         }
+        let analyticsDue = force || analyticsQueue.count >= AnalyticsLimits.batch
+            || now().timeIntervalSince(lastAnalyticsFlush) >= AnalyticsLimits.flushInterval
         errorUploader.flush(force: force) {
-            self.logUploader.flush(force: force) { completion?() }
+            self.logUploader.flush(force: force) {
+                guard analyticsDue else {
+                    completion?()
+                    return
+                }
+                self.flushAnalytics(force: force, completion: completion)
+            }
         }
     }
 

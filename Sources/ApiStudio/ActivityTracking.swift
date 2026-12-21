@@ -3,7 +3,8 @@ import ObjectiveC
 import UIKit
 
 /// Finds out which screen appeared and what was tapped, by wrapping `viewDidAppear` and
-/// `sendEvent`. Installed once, only when the activity trail is on, and both always call the original.
+/// `sendEvent`. Installed once, when analytics or the activity trail is on, and both always call the original.
+/// Taps are recorded only for the activity trail.
 enum ActivityTracking {
     private static var installed = false // main thread only
 
@@ -24,8 +25,13 @@ enum ActivityTracking {
     // MARK: Screens
 
     static func appeared(_ controller: UIViewController) {
-        guard let trail = ApiStudio.client?.trail, trail.options.trackViewControllers, isScreen(controller) else { return }
-        ApiStudio.trackScreen(String(describing: type(of: controller)))
+        guard let client = ApiStudio.client, isScreen(controller) else { return }
+        let name = String(describing: type(of: controller))
+        if client.trail?.options.trackViewControllers == true {
+            ApiStudio.trackScreen(name) // the trail and analytics
+        } else {
+            client.trackScreen(name) // analytics only
+        }
     }
 
     /// The app's own controllers, not containers, system screens (share sheet, alerts) or parts of a screen.

@@ -41,14 +41,16 @@ func temporaryDirectory() -> URL {
 }
 
 func makeClient(transport: Transport = FakeTransport(), directory: URL = temporaryDirectory(),
+                defaults: UserDefaults = UserDefaults(suiteName: "apistudio-tests-\(UUID().uuidString)")!,
+                now: @escaping () -> Date = Date.init,
                 configure: (inout ApiStudioOptions) -> Void = { _ in }) -> ApiStudioClient {
     var options = ApiStudioOptions()
     options.storageDirectory = directory
     options.baseURL = "https://ingest.apistudio.test/"
     options.captureCrashes = false
+    options.analytics = false // AnalyticsTests turn it on; other tests count only logs and errors.
     configure(&options)
-    let defaults = UserDefaults(suiteName: "apistudio-tests-\(UUID().uuidString)")!
-    return ApiStudioClient(apiKey: "key-123", options: options, transport: transport, defaults: defaults)
+    return ApiStudioClient(apiKey: "key-123", options: options, transport: transport, defaults: defaults, now: now)
 }
 
 func sampleLog(_ index: Int = 0, body: JSONValue? = ["sku": "A1"]) -> ApiLog {

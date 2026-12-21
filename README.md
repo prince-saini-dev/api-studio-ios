@@ -133,11 +133,28 @@ ApiStudio.start(apiKey: "<your API key>", options: options)
 | `captureCrashes` | `true` | NSException and signal handlers |
 | `includeDefaultRedaction` | `true` | `false` redacts only your own lists |
 | `activityTrail` | `nil` | On-device timeline for problem reports |
+| `analytics` | `true` | Sessions, screens and your events for the portal's Analytics page (needs an API key) |
 | `maxBodyBytes` | 65,536 | Longer bodies are cut and the log is marked truncated |
 | `flushInterval` | 10 s | How long logs wait to go together. 50 logs go at once; a failed call shortens it to 2 s. |
 | `maxQueueSize` | 500 per queue | The oldest items are dropped while offline |
 | `storageDirectory` | Application Support/ApiStudio | For example, an app group container |
 | `baseURL` | hosted API Studio | |
+
+### App analytics
+
+With an API key, the portal's **Analytics** page shows active users, sessions, screens and your own events.
+UIKit view controllers are recorded for you; in SwiftUI call `trackScreen` from `.onAppear`.
+
+```swift
+ApiStudio.trackScreen("Checkout")
+ApiStudio.trackEvent("purchase", parameters: ["plan": "pro", "amount": 499])
+```
+
+`session_start` is sent on launch and when the app comes back after 30 minutes or more in the background.
+A repeat of the screen already on top is ignored. Users are counted by the install id, a random id kept
+on the device; do not put personal data in parameters. Names are cut at 100 characters and parameters
+keep 25 keys. Events go in batches of 50 every 30 s and when the app goes to the background. Turn it off
+with `options.analytics = false`.
 
 ### What is redacted
 
